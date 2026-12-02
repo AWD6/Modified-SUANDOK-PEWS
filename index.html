@@ -27,8 +27,21 @@
             </div>
 
             <div class="form-section">
-                <label for="location-select" style="color: #000;">สถานที่การประเมิน</label>
-                <select id="location-select" class="location-select">
+                <label for="location-picker-trigger" style="color: #000;">สถานที่การประเมิน</label>
+                <button type="button" id="location-picker-trigger" class="location-picker-btn" aria-haspopup="dialog" aria-controls="location-picker-modal">
+                    <span class="lp-icon" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                    </span>
+                    <span class="lp-body">
+                        <span class="lp-unit-tag" id="location-trigger-unit" hidden></span>
+                        <span class="lp-value is-placeholder" id="location-trigger-text">แตะเพื่อเลือกห้องตรวจ / หน่วยตรวจ</span>
+                    </span>
+                    <span class="lp-action" aria-hidden="true">
+                        <span class="lp-action-label" id="location-trigger-action">เลือก</span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </button>
+                <select id="location-select" class="location-select sr-only-select" tabindex="-1" aria-hidden="true">
                     <option value="">-- เลือกสถานที่ --</option>
                     <optgroup label="หน่วยที่ 1">
                         <option value="OPD 1">OPD 1</option>
@@ -77,6 +90,7 @@
                     </optgroup>
                     <optgroup label="ฉุกเฉิน">
                         <option value="ER">ER</option>
+                        <option value="OPD นอกเวลา">OPD นอกเวลา</option>
                     </optgroup>
                     <optgroup label="สังเกตอาการ">
                         <option value="หอผู้ป่วยสังเกตอาการ">หอผู้ป่วยสังเกตอาการ</option>
@@ -93,13 +107,13 @@
                         <option value="Injection Room">Injection Room</option>
                         <option value="Dressing Room">Dressing Room</option>
                         <option value="CSC">CSC</option>
-                        <option value="Triage">Triage</option>
+                        <option value="จุด Triage">จุด Triage</option>
                     </optgroup>
                     <optgroup label="อื่นๆ">
                         <option value="อื่นๆ">อื่นๆ</option>
                     </optgroup>
                 </select>
-                <input type="text" id="location-other" placeholder="กรุณาระบุสถานที่" style="display: none; margin-top: 0.5rem" />
+                <input type="text" id="location-other" placeholder="กรุณาระบุสถานที่" style="display: none; margin-top: 0.75rem" />
             </div>
 
             <section class="scoring-section">
@@ -112,7 +126,6 @@
                 </div>
                 <div id="age-grid" class="age-grid"></div>
             </section>
-
             <section id="temperature-section" class="scoring-section theme-orange">
                 <div class="section-header">
                     <div class="badge badge-orange">1</div>
@@ -252,7 +265,6 @@
                     </div>
                 </div>
             </section>
-
             <section class="scoring-section">
                 <div class="section-header">
                     <div class="badge badge-orange">5</div>
@@ -289,7 +301,20 @@
                         <p style="font-size: 0.875rem; color: #9a3412;">เลือกสถานที่ที่ต้องการส่งต่อผู้ป่วย</p>
                     </div>
                 </div>
-                <select id="transfer-destination-select" class="transfer-select">
+                <button type="button" id="transfer-picker-trigger" class="location-picker-btn is-transfer" aria-haspopup="dialog" aria-controls="location-picker-modal">
+                    <span class="lp-icon" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                    </span>
+                    <span class="lp-body">
+                        <span class="lp-unit-tag" id="transfer-trigger-unit" hidden></span>
+                        <span class="lp-value is-placeholder" id="transfer-trigger-text">แตะเพื่อเลือกสถานที่ส่งต่อ</span>
+                    </span>
+                    <span class="lp-action" aria-hidden="true">
+                        <span class="lp-action-label" id="transfer-trigger-action">เลือก</span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </button>
+                <select id="transfer-destination-select" class="transfer-select sr-only-select" tabindex="-1" aria-hidden="true">
                     <option value="">-- เลือกสถานที่ส่งต่อ --</option>
                     <optgroup label="หน่วยที่ 1">
                         <option value="OPD 1">OPD 1</option>
@@ -338,6 +363,7 @@
                     </optgroup>
                     <optgroup label="ฉุกเฉิน">
                         <option value="ER">ER</option>
+                        <option value="OPD นอกเวลา">OPD นอกเวลา</option>
                     </optgroup>
                     <optgroup label="สังเกตอาการ">
                         <option value="หอผู้ป่วยสังเกตอาการ">หอผู้ป่วยสังเกตอาการ</option>
@@ -354,7 +380,7 @@
                         <option value="Injection Room">Injection Room</option>
                         <option value="Dressing Room">Dressing Room</option>
                         <option value="CSC">CSC</option>
-                        <option value="Triage">Triage</option>
+                        <option value="จุด Triage">จุด Triage</option>
                     </optgroup>
                     <optgroup label="อื่นๆ">
                         <option value="อื่นๆ">อื่นๆ (ระบุ)</option>
@@ -362,7 +388,6 @@
                 </select>
                 <input type="text" id="transfer-destination-other" class="transfer-other-input" placeholder="กรุณาระบุสถานที่ส่งต่อ" style="display: none;" />
             </section>
-
             <div class="patient-form">
                 <h3>บันทึกการพยาบาล</h3>
                 <div class="form-section">
@@ -386,6 +411,10 @@
                 <h3>📋 ประวัติการบันทึก</h3>
                 <div id="records-list"></div>
             </div>
+
+            <footer class="app-footer">
+                <a href="./dashboard.html" class="admin-dashboard-link" title="สำหรับผู้ดูแลระบบ (Admin)">🔒 Admin Dashboard</a>
+            </footer>
         </main>
     </div>
 
@@ -438,6 +467,25 @@
             <div class="modal-body">
                 <div id="detail-content" style="font-size: 1.1rem; line-height: 1.6; color: #374151;"></div>
             </div>
+        </div>
+    </div>
+
+    <div id="location-picker-modal" class="modal location-picker-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="location-picker-title" aria-hidden="true">
+        <div class="modal-content location-picker-content">
+            <div class="location-picker-top">
+                <div class="modal-header location-picker-header">
+                    <div>
+                        <h2 id="location-picker-title">เลือกสถานที่การประเมิน</h2>
+                        <p class="location-picker-subtitle">14 หน่วยตรวจ · แตะเลือกห้องตรวจได้ทันที</p>
+                    </div>
+                    <button type="button" id="location-picker-close" class="modal-close" aria-label="ปิดหน้าต่างเลือกสถานที่">&times;</button>
+                </div>
+                <div class="location-search-wrap">
+                    <svg class="location-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input type="search" id="location-search-input" class="location-search-input" placeholder="ค้นหาห้องตรวจหรือหน่วยตรวจ (เช่น OPD 1, ER, Triage)" autocomplete="off" />
+                </div>
+            </div>
+            <div class="location-picker-list" id="location-picker-list"></div>
         </div>
     </div>
 
