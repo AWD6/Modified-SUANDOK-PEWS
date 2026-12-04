@@ -51,8 +51,10 @@ let customStartDate = null;
 let customEndDate = null;
 let selectedUnitFilter = 'ALL';
 
-let unitChartInstance = null;
-let roomChartInstance = null;
+// Room bar palette inside each unit card (matching crisp pastel-aqua → sky → ocean → navy style)
+const ROOM_BAR_PALETTE = ['#b2ece1', '#6ec6f5', '#2fa4e7', '#1b5e8a', '#3b526b', '#0d9488'];
+
+let unitChartInstances = [];
 let autoRefreshTimer = null;
 let lastFetchedAt = 0;
 
@@ -380,11 +382,7 @@ function renderDashboard() {
     document.getElementById('kpi-active-rooms').textContent = activeRooms.toLocaleString('th-TH');
     document.getElementById('kpi-top-unit').textContent = topUnit;
     document.getElementById('kpi-top-unit-n').textContent = `N = ${topUnitN.toLocaleString('th-TH')} ครั้ง`;
-    document.getElementById('unit-chart-pill').textContent = `รวม N = ${totalN.toLocaleString('th-TH')}`;
-
-    renderLegend(unitCounts);
-    renderUnitChart(unitCounts);
-    renderRoomChart(roomCounts);
+    renderUnitCardsGrid(unitCounts, roomCounts);
     renderSummaryTable(roomCounts, totalN);
 
     if (sessionStorage.getItem(SEPSIS_SESSION_KEY) === '1') {
@@ -393,180 +391,153 @@ function renderDashboard() {
     }
 }
 
-function renderLegend(unitCounts) {
-    const container = document.getElementById('unit-legend');
-    container.innerHTML = LOCATION_UNITS.map(group => {
-        const n = unitCounts.get(group.unit) || 0;
+const SPARKLE_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M11 2c.3 4.8 1.9 6.4 6.7 6.7-4.8.3-6.4 1.9-6.7 6.7-.3-4.8-1.9-6.4-6.7-6.7C9.1 8.4 10.7 6.8 11 2Z"/>
+    <circle cx="18.5" cy="17.5" r="1.5"/>
+    <circle cx="5.5" cy="18.5" r="1.1"/>
+</svg>`;
+
+const zeroMidLabelPlugin = {
+    id: 'zeroMidLabel',
+    afterDatasetsDraw(chart) {
+        const { ctx, chartArea } = chart;
+        if (!chartArea) return;
+        const meta = chart.getDatasetMeta(0);
+        const data = chart.data.datasets[0].data || [];
+        const midY = chartArea.top + (chartArea.bottom - chartArea.top) * 0.45;
+
+        ctx.save();
+        ctx.font = '700 18px Sarabun, sans-serif';
+        ctx.fillStyle = '#1457a8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        meta.data.forEach((barEl, i) => {
+            if (Number(data[i]) === 0) {
+                ctx.fillText('0', barEl.x, midY);
+            }
+        });
+        ctx.restore();
+    }
+};
+
+function renderUnitCardsGrid(unitCounts, roomCounts) {
+    // Destroy previous chart instances
+    unitChartInstances.forEach(ch => { try { ch.destroy(); } catch {} });
+    unitChartInstances = [];
+
+    const grid = document.getElementById('unit-cards-grid');
+    if (!grid) return;
+
+    const unitsToShow = LOCATION_UNITS.filter(g => selectedUnitFilter === 'ALL' || g.unit === selectedUnitFilter);
+
+    grid.innerHTML = unitsToShow.map((group, idx) => {
+        const unitN = unitCounts.get(group.unit) || 0;
+        const isFilled = idx % 2 === 0;
+        const isWide = selectedUnitFilter === 'ALL' && group.rooms.length >= 5;
+        const legendHtml = group.rooms.map((room, rIdx) => {
+            const c = ROOM_BAR_PALETTE[rIdx % ROOM_BAR_PALETTE.length];
+            return `<span class="unit-room-legend-item"><span class="unit-room-dot" style="background:${c};"></span><span>${escapeHtml(room)}</span></span>`;
+        }).join('');
+
         return `
-            <div class="legend-item">
-                <span class="legend-left">
-                    <span class="legend-dot" style="background:${group.color};"></span>
-                    <span>${group.unit}</span>
-                </span>
-                <span class="legend-n">${n.toLocaleString('th-TH')}</span>
-            </div>
+            <article class="unit-card-block${isWide ? ' is-wide' : ''}">
+                <div class="unit-pill-header ${isFilled ? 'is-filled' : 'is-outline'}">
+                    <span class="unit-pill-sparkle">${SPARKLE_SVG}</span>
+                    <span>${escapeHtml(group.unit)}</span>
+                    <span class="unit-pill-total">N = ${unitN.toLocaleString('th-TH')}</span>
+                </div>
+                <div class="unit-chart-box">
+                    <div class="unit-room-legend">${legendHtml}</div>
+                    <div class="unit-canvas-wrap">
+                        <canvas id="unit-card-canvas-${idx}"></canvas>
+                    </div>
+                </div>
+            </article>
         `;
     }).join('');
-}
 
-// Chart 1: Vertical Bar Chart by Unit (All 14 units in canonical order, distinct unit colors)
-function renderUnitChart(unitCounts) {
-    const items = LOCATION_UNITS.map(g => ({
-        unit: g.unit,
-        color: g.color,
-        n: unitCounts.get(g.unit) || 0
-    }));
+    unitsToShow.forEach((group, idx) => {
+        const canvas = document.getElementById(`unit-card-canvas-${idx}`);
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        const values = group.rooms.map(room => roomCounts.get(room) || 0);
+        const colors = group.rooms.map((_, rIdx) => ROOM_BAR_PALETTE[rIdx % ROOM_BAR_PALETTE.length]);
+        const maxVal = Math.max(0, ...values);
+        const allZero = maxVal === 0;
 
-    const ctx = document.getElementById('unitChart').getContext('2d');
-    if (unitChartInstance) unitChartInstance.destroy();
-
-    const maxVal = Math.max(10, ...items.map(d => d.n));
-
-    unitChartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-            labels: items.map(d => d.unit),
-            datasets: [{
-                label: 'จำนวนการประเมิน (N)',
-                data: items.map(d => d.n),
-                backgroundColor: items.map(d => d.color),
-                borderRadius: { topLeft: 7, topRight: 7 },
-                maxBarThickness: 40
-            }]
-        },
-        options: {
-            indexAxis: 'x',
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: { duration: 320 },
-            layout: { padding: { top: 28, right: 12, left: 6, bottom: 6 } },
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    callbacks: {
-                        label: (ctx) => ` N = ${ctx.raw.toLocaleString('th-TH')} ครั้ง`
-                    }
-                },
-                datalabels: {
-                    anchor: 'end',
-                    align: 'top',
-                    offset: 4,
-                    color: '#0f172a',
-                    font: { family: 'Sarabun', weight: 'bold', size: 12 },
-                    formatter: (val) => val.toLocaleString('th-TH')
+        const yScale = allZero
+            ? {
+                beginAtZero: true,
+                max: 100,
+                grid: { color: '#e2e8f0' },
+                ticks: { stepSize: 20, color: '#64748b', font: { family: 'Sarabun', size: 11 } }
+            }
+            : {
+                beginAtZero: true,
+                suggestedMax: Math.max(4, Math.ceil(maxVal * 1.2)),
+                grid: { color: '#e2e8f0' },
+                ticks: {
+                    precision: 0,
+                    color: '#64748b',
+                    font: { family: 'Sarabun', size: 11 },
+                    callback: (val) => Number(val).toLocaleString('th-TH')
                 }
+            };
+
+        const chart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: group.rooms,
+                datasets: [{
+                    label: 'จำนวนการประเมิน (N)',
+                    data: values,
+                    backgroundColor: colors,
+                    borderRadius: { topLeft: 10, topRight: 10 },
+                    maxBarThickness: group.rooms.length <= 2 ? 72 : 56
+                }]
             },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    suggestedMax: Math.ceil(maxVal * 1.15),
-                    grid: { color: '#f1f5f9' },
-                    ticks: {
-                        color: '#64748b',
-                        font: { family: 'Sarabun', size: 12 },
-                        callback: (val) => Number(val).toLocaleString('th-TH')
+            plugins: [zeroMidLabelPlugin],
+            options: {
+                indexAxis: 'x',
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 280 },
+                layout: { padding: { top: 22, right: 8, left: 2, bottom: 2 } },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (c) => ` N = ${c.raw.toLocaleString('th-TH')} ครั้ง`
+                        }
+                    },
+                    datalabels: {
+                        anchor: 'end',
+                        align: 'top',
+                        offset: 3,
+                        color: '#0f172a',
+                        font: { family: 'Sarabun', weight: 'bold', size: 12 },
+                        display: (c) => Number(c.dataset.data[c.dataIndex]) > 0,
+                        formatter: (val) => val.toLocaleString('th-TH')
                     }
                 },
-                x: {
-                    grid: { display: false },
-                    ticks: {
-                        color: '#1e293b',
-                        font: { family: 'Sarabun', size: 12, weight: '700' },
-                        maxRotation: 38,
-                        minRotation: 20,
-                        autoSkip: false
+                scales: {
+                    y: yScale,
+                    x: {
+                        grid: { display: false },
+                        ticks: {
+                            color: '#1e293b',
+                            font: { family: 'Sarabun', size: 11, weight: '700' },
+                            maxRotation: group.rooms.length >= 4 ? 22 : 0,
+                            minRotation: 0,
+                            autoSkip: false
+                        }
                     }
                 }
             }
-        }
-    });
-}
-
-// Chart 2: Vertical Bar Chart by Individual Room (All rooms shown individually, colored by unit)
-function renderRoomChart(roomCounts) {
-    const roomItems = [];
-    LOCATION_UNITS.forEach(group => {
-        if (selectedUnitFilter !== 'ALL' && group.unit !== selectedUnitFilter) return;
-        group.rooms.forEach(room => {
-            roomItems.push({
-                room,
-                unit: group.unit,
-                color: group.color,
-                n: roomCounts.get(room) || 0
-            });
         });
-    });
 
-    const wrap = document.getElementById('room-chart-wrap');
-    wrap.style.minWidth = Math.max(680, roomItems.length * 36) + 'px';
-
-    const ctx = document.getElementById('roomChart').getContext('2d');
-    if (roomChartInstance) roomChartInstance.destroy();
-
-    const maxVal = Math.max(10, ...roomItems.map(d => d.n));
-
-    roomChartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-            labels: roomItems.map(d => d.room),
-            datasets: [{
-                label: 'จำนวนการประเมิน (N)',
-                data: roomItems.map(d => d.n),
-                backgroundColor: roomItems.map(d => d.color),
-                borderRadius: { topLeft: 6, topRight: 6 },
-                maxBarThickness: 28
-            }]
-        },
-        options: {
-            indexAxis: 'x',
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: { duration: 320 },
-            layout: { padding: { top: 28, right: 12, left: 6, bottom: 8 } },
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    callbacks: {
-                        title: (items) => {
-                            const idx = items[0].dataIndex;
-                            const item = roomItems[idx];
-                            return `${item.room} (${item.unit})`;
-                        },
-                        label: (ctx) => ` N = ${ctx.raw.toLocaleString('th-TH')} ครั้ง`
-                    }
-                },
-                datalabels: {
-                    anchor: 'end',
-                    align: 'top',
-                    offset: 3,
-                    color: '#0f172a',
-                    font: { family: 'Sarabun', weight: 'bold', size: 11 },
-                    formatter: (val) => val.toLocaleString('th-TH')
-                }
-            },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    suggestedMax: Math.ceil(maxVal * 1.15),
-                    grid: { color: '#f1f5f9' },
-                    ticks: {
-                        color: '#64748b',
-                        font: { family: 'Sarabun', size: 12 },
-                        callback: (val) => Number(val).toLocaleString('th-TH')
-                    }
-                },
-                x: {
-                    grid: { display: false },
-                    ticks: {
-                        color: '#1e293b',
-                        font: { family: 'Sarabun', size: 11, weight: '700' },
-                        maxRotation: 55,
-                        minRotation: 40,
-                        autoSkip: false
-                    }
-                }
-            }
-        }
+        unitChartInstances.push(chart);
     });
 }
 
@@ -640,19 +611,7 @@ async function exportDashboardPDF() {
 
         let cursorY = margin;
 
-        for (let i = 0; i < sections.length; i++) {
-            const sec = sections[i];
-            const scrollBox = sec.querySelector('.chart-scroll-x');
-            const captureWidth = scrollBox ? Math.max(sec.scrollWidth, scrollBox.scrollWidth + 48) : sec.scrollWidth;
-
-            const canvas = await html2canvas(sec, {
-                scale: 2,
-                useCORS: true,
-                backgroundColor: '#ffffff',
-                logging: false,
-                windowWidth: Math.max(document.documentElement.clientWidth, captureWidth)
-            });
-
+        async function addCanvasBlock(canvas, gapAfter = 4) {
             const imgWidth = usableWidth;
             const imgHeight = (canvas.height * imgWidth) / canvas.width;
 
@@ -663,7 +622,7 @@ async function exportDashboardPDF() {
 
             if (imgHeight <= usableHeight) {
                 pdf.addImage(canvas.toDataURL('image/jpeg', 0.93), 'JPEG', margin, cursorY, imgWidth, imgHeight, undefined, 'FAST');
-                cursorY += imgHeight + 4;
+                cursorY += imgHeight + gapAfter;
             } else {
                 if (cursorY > margin) {
                     pdf.addPage();
@@ -691,10 +650,75 @@ async function exportDashboardPDF() {
                         pdf.addPage();
                         cursorY = margin;
                     } else {
-                        cursorY += sliceMm + 4;
+                        cursorY += sliceMm + gapAfter;
                     }
                 }
             }
+        }
+
+        for (let i = 0; i < sections.length; i++) {
+            const sec = sections[i];
+
+            // Special handling for 14-unit grid: place cards in clean rows so no card is split across pages
+            if (sec.classList.contains('unit-charts-section')) {
+                const cards = Array.from(sec.querySelectorAll('.unit-card-block'));
+                const gapMm = 4;
+                const colWidth = (usableWidth - gapMm * 2) / 3;
+
+                // Group cards into 3-column logical rows (wide cards take 2 cols)
+                const rows = [];
+                let curRow = [];
+                let curCols = 0;
+                cards.forEach(card => {
+                    const span = card.classList.contains('is-wide') ? 2 : 1;
+                    if (curCols + span > 3) {
+                        rows.push(curRow);
+                        curRow = [];
+                        curCols = 0;
+                    }
+                    curRow.push({ card, span });
+                    curCols += span;
+                });
+                if (curRow.length > 0) rows.push(curRow);
+
+                for (const row of rows) {
+                    const captured = [];
+                    let maxRowH = 0;
+                    for (const item of row) {
+                        const c = await html2canvas(item.card, {
+                            scale: 2,
+                            useCORS: true,
+                            backgroundColor: '#f5f8ff',
+                            logging: false
+                        });
+                        const wMm = item.span === 2 ? colWidth * 2 + gapMm : colWidth;
+                        const hMm = (c.height * wMm) / c.width;
+                        maxRowH = Math.max(maxRowH, hMm);
+                        captured.push({ canvas: c, wMm, hMm });
+                    }
+
+                    if (cursorY + maxRowH > pageHeight - margin) {
+                        pdf.addPage();
+                        cursorY = margin;
+                    }
+
+                    let cursorX = margin;
+                    captured.forEach(item => {
+                        pdf.addImage(item.canvas.toDataURL('image/jpeg', 0.93), 'JPEG', cursorX, cursorY, item.wMm, item.hMm, undefined, 'FAST');
+                        cursorX += item.wMm + gapMm;
+                    });
+                    cursorY += maxRowH + 5;
+                }
+                continue;
+            }
+
+            const canvas = await html2canvas(sec, {
+                scale: 2,
+                useCORS: true,
+                backgroundColor: '#ffffff',
+                logging: false
+            });
+            await addCanvasBlock(canvas, 4);
         }
 
         noPrintEls.forEach(el => {
