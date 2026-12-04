@@ -706,26 +706,160 @@ body {
     flex-shrink: 0;
 }
 
-/* Vertical Bar Charts */
-.chart-scroll-x {
-    width: 100%;
-    overflow-x: auto;
+/* ============= 14-UNIT INDIVIDUAL CHART CARDS (Reference Style) ============= */
+.unit-charts-section {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 0 4px;
+}
+
+.section-bar h3 {
+    font-size: 1.18rem;
+    font-weight: 800;
+    color: var(--primary);
+}
+
+.unit-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px 18px;
+    align-items: stretch;
+}
+
+.unit-card-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.unit-card-block.is-wide {
+    grid-column: span 2;
+}
+
+.unit-pill-header {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    padding: 8px 18px 8px 14px;
+    border-radius: 999px;
+    font-size: 1.02rem;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    border: 1.5px solid #1457a8;
+    box-shadow: 0 4px 12px rgba(20, 87, 168, 0.12);
+}
+
+.unit-pill-header.is-filled {
+    background: linear-gradient(135deg, #1457a8 0%, #1d64bd 100%);
+    color: #ffffff;
+}
+
+.unit-pill-header.is-outline {
+    background: #ffffff;
+    color: #0f296b;
+}
+
+.unit-pill-sparkle {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.unit-pill-header.is-filled .unit-pill-sparkle {
+    color: #ffffff;
+}
+
+.unit-pill-header.is-outline .unit-pill-sparkle {
+    color: #1457a8;
+}
+
+.unit-pill-total {
+    margin-left: 4px;
+    padding: 1px 9px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 800;
+}
+
+.unit-pill-header.is-filled .unit-pill-total {
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+
+.unit-pill-header.is-outline .unit-pill-total {
+    background: #eff6ff;
+    color: #1457a8;
+}
+
+.unit-chart-box {
+    flex: 1;
+    background: #ffffff;
+    border: 1.5px solid #1d5fa7;
+    border-radius: 22px;
+    padding: 14px 14px 12px;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.unit-room-legend {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     padding-bottom: 4px;
 }
 
-.chart-wrap {
+.unit-room-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #334155;
+}
+
+.unit-room-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.unit-canvas-wrap {
     position: relative;
     width: 100%;
+    height: 225px;
 }
 
-.chart-wrap-unit {
-    height: 390px;
-    min-width: 760px;
+@media (max-width: 1080px) {
+    .unit-cards-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
-.chart-wrap-room {
-    height: 430px;
-    min-width: 1180px;
+@media (max-width: 680px) {
+    .unit-cards-grid {
+        grid-template-columns: 1fr;
+    }
+    .unit-card-block.is-wide {
+        grid-column: span 1;
+    }
 }
 
 /* Summary Table */
