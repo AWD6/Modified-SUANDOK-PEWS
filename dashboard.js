@@ -1,13 +1,27 @@
 // Modified SUANDOK PEWS - Admin Usage Dashboard Script
-// Shows N (assessment counts) by Unit (14 units, distinct colors) & Room, with PDF Export
+// Layer 1 (mpewsadmin): Usage N Dashboard (Vertical Bar Charts by Unit & Individual Room, Auto-Refresh, Thai PDF Export)
+// Layer 2 (sepsisadmin): HN & Detailed PEWS Scores (max 2 wrong attempts; 3rd failure locks for 15 minutes)
 
 const ADMIN_PASSCODE = 'mpewsadmin';
 const SESSION_AUTH_KEY = 'mpews_admin_authed';
 
+const SEPSIS_PASSCODE = 'sepsisadmin';
+const SEPSIS_SESSION_KEY = 'mpews_sepsis_authed';
+const SEPSIS_LOCK_KEY = 'mpews_sepsis_lockout';
+const SEPSIS_MAX_ALLOWED_FAILS = 2; // ผิดได้ 2 ครั้ง ผิดเกิน (ครั้งที่ 3) ล็อค 15 นาที
+const SEPSIS_LOCKOUT_MS = 15 * 60 * 1000;
+
+const AUTO_REFRESH_MS = 5 * 60 * 1000; // รีเฟรชอัตโนมัติทุก 5 นาที
+
 const SHEET_ID = '1tIFrmccDaVtv8-dUUJnsXwWgKGzBVJix21LAvGUhDkE';
 const SHEET_GID = '133871316';
 
-// 14 หน่วยตรวจตาม MPEWS พร้อมสีเฉพาะแต่ละหน่วย
+const THAI_MONTHS = [
+    'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+    'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+];
+
+// 14 หน่วยตรวจตาม MPEWS พร้อมสีเฉพาะแต่ละหน่วย (14 สีแยกชัดเจน)
 const LOCATION_UNITS = [
     { unit: 'หน่วยที่ 1', color: '#4f46e5', rooms: ['OPD 1', 'OPD 10', 'Telemedicine'] },
     { unit: 'หน่วยที่ 2', color: '#2563eb', rooms: ['OPD 3', 'OPD 4', 'ODS'] },
@@ -25,49 +39,52 @@ const LOCATION_UNITS = [
     { unit: 'อื่นๆ', color: '#64748b', rooms: ['อื่นๆ'] }
 ];
 
-// Map room -> unit info
 const ROOM_TO_UNIT = new Map();
 LOCATION_UNITS.forEach(group => {
-    group.rooms.forEach(room => {
-        ROOM_TO_UNIT.set(room, group);
-    });
+    group.rooms.forEach(room => ROOM_TO_UNIT.set(room, group));
 });
 
-// State
+// Dashboard State
 let rawRecords = []; // { date: Date | null, rawLocation: string, unit: string, room: string }
 let currentRange = 'all';
 let customStartDate = null;
 let customEndDate = null;
 let selectedUnitFilter = 'ALL';
-let hideZeroRooms = true;
 
 let unitChartInstance = null;
 let roomChartInstance = null;
+let autoRefreshTimer = null;
+let lastFetchedAt = 0;
 
-// Register ChartDataLabels plugin
+// Layer 2 (Sepsis Admin) State
+let sepsisRecords = [];
+let sepsisSearchQuery = '';
+let sepsisUnitFilter = 'ALL';
+let sepsisScoreFilter = 'ALL';
+let sepsisPage = 1;
+const SEPSIS_PAGE_SIZE = 50;
+let lockoutTimerInterval = null;
+
 if (typeof Chart !== 'undefined' && typeof ChartDataLabels !== 'undefined') {
     Chart.register(ChartDataLabels);
 }
 
-// ============= NORMALIZE HISTORICAL + NEW LOCATION NAMES =============
+// ============= NORMALIZE LOCATION NAMES =============
 function normalizeLocation(rawInput) {
     let raw = String(rawInput || '').trim();
     if (!raw || raw === '-') {
         return { unit: 'อื่นๆ', room: 'อื่นๆ' };
     }
 
-    // Handle "อื่นๆ: <detail>" by extracting detail first (e.g., "อื่นๆ: OPD2", "อื่นๆ: ห้องตรวจเด็กนอกเวลา")
     if (raw.startsWith('อื่นๆ:')) {
         const extracted = raw.slice('อื่นๆ:'.length).trim();
         if (!extracted) return { unit: 'อื่นๆ', room: 'อื่นๆ' };
         raw = extracted;
     }
 
-    // 1. Exact match with canonical MPEWS room names
     if (ROOM_TO_UNIT.has(raw)) {
         return { unit: ROOM_TO_UNIT.get(raw).unit, room: raw };
     }
-
     if (raw.startsWith('อื่นๆ')) {
         return { unit: 'อื่นๆ', room: 'อื่นๆ' };
     }
@@ -75,14 +92,12 @@ function normalizeLocation(rawInput) {
     const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
     const compact = lower.replace(/\s+/g, '');
 
-    // 2. Case-insensitive / whitespace-insensitive canonical match
     for (const [room, group] of ROOM_TO_UNIT.entries()) {
         if (room.toLowerCase() === lower || room.toLowerCase().replace(/\s+/g, '') === compact) {
             return { unit: group.unit, room };
         }
     }
 
-    // 3. Historical free-text OPD number patterns (e.g., OPD2, OpD2, Opd29, 27)
     const opdMatch = lower.match(/^(?:opd|od|opf|ops)\s*(\d+)$/i);
     if (opdMatch) {
         const candidate = `OPD ${opdMatch[1]}`;
@@ -97,72 +112,31 @@ function normalizeLocation(rawInput) {
         }
     }
 
-    // 4. Historical aliases from PEWS Google Sheet
-    if (lower.includes('เฉพาะทางนอกเวลา')) {
-        return { unit: 'หน่วยที่ 4', room: 'OPD เฉพาะทางนอกเวลา' };
-    }
-    if (lower.includes('นอกเวลา')) {
-        // Includes "OPD เด็กนอกเวลา", "ห้องตรวจเด็กนอกเวลา", "OPD นอกเวลา"
-        return { unit: 'ฉุกเฉิน', room: 'OPD นอกเวลา' };
-    }
-    if (compact.includes('triage') || compact.includes('triave') || lower.includes('คัดกรอง')) {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'จุด Triage' };
-    }
-    if (compact === 'ems' || lower.startsWith('ems ')) {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'EMS' };
-    }
-    if (compact === 'er' || lower === 'ห้องฉุกเฉิน') {
-        return { unit: 'ฉุกเฉิน', room: 'ER' };
-    }
-    if (compact.includes('eid')) {
-        return { unit: 'หน่วยที่ 7', room: 'EID complex' };
-    }
-    if (compact === 'pcu') {
-        return { unit: 'หน่วยที่ 4', room: 'PCU' };
-    }
-    if (compact === 'csc') {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'CSC' };
-    }
-    if (compact === 'ods') {
-        return { unit: 'หน่วยที่ 2', room: 'ODS' };
-    }
-    if (compact === 'ekg') {
-        return { unit: 'เคมีบำบัด', room: 'EKG' };
-    }
-    if (compact === 'ncds' || compact === 'ncd') {
-        return { unit: 'หน่วยที่ 4', room: 'NCDs' };
-    }
-    if (compact.includes('telemed')) {
-        return { unit: 'หน่วยที่ 1', room: 'Telemedicine' };
-    }
-    if (compact.includes('retina')) {
-        return { unit: 'หน่วยที่ 3', room: 'Retina' };
-    }
-    if (compact.includes('ostomy')) {
-        return { unit: 'หน่วยที่ 6', room: 'Ostomy' };
-    }
-    if (lower.includes('รังสี')) {
-        return { unit: 'หน่วยที่ 6', room: 'รังสีรักษา' };
-    }
-    if (lower.includes('เคมีบำบัด') || compact.includes('chemo')) {
-        return { unit: 'เคมีบำบัด', room: 'ห้องให้ยาเคมีบำบัด' };
-    }
-    if (lower.includes('สังเกตอาการ') || compact.includes('obs')) {
-        return { unit: 'สังเกตอาการ', room: 'หอผู้ป่วยสังเกตอาการ' };
-    }
-    if (lower.includes('injection')) {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Injection Room' };
-    }
-    if (lower.includes('dressing')) {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Dressing Room' };
-    }
-    if (lower.includes('refer')) {
-        return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Refer' };
-    }
+    if (lower.includes('เฉพาะทางนอกเวลา')) return { unit: 'หน่วยที่ 4', room: 'OPD เฉพาะทางนอกเวลา' };
+    if (lower.includes('นอกเวลา')) return { unit: 'ฉุกเฉิน', room: 'OPD นอกเวลา' };
+    if (compact.includes('triage') || compact.includes('triave') || lower.includes('คัดกรอง')) return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'จุด Triage' };
+    if (compact === 'ems' || lower.startsWith('ems ')) return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'EMS' };
+    if (compact === 'er' || lower === 'ห้องฉุกเฉิน') return { unit: 'ฉุกเฉิน', room: 'ER' };
+    if (compact.includes('eid')) return { unit: 'หน่วยที่ 7', room: 'EID complex' };
+    if (compact === 'pcu') return { unit: 'หน่วยที่ 4', room: 'PCU' };
+    if (compact === 'csc') return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'CSC' };
+    if (compact === 'ods') return { unit: 'หน่วยที่ 2', room: 'ODS' };
+    if (compact === 'ekg') return { unit: 'เคมีบำบัด', room: 'EKG' };
+    if (compact === 'ncds' || compact === 'ncd') return { unit: 'หน่วยที่ 4', room: 'NCDs' };
+    if (compact.includes('telemed')) return { unit: 'หน่วยที่ 1', room: 'Telemedicine' };
+    if (compact.includes('retina')) return { unit: 'หน่วยที่ 3', room: 'Retina' };
+    if (compact.includes('ostomy')) return { unit: 'หน่วยที่ 6', room: 'Ostomy' };
+    if (lower.includes('รังสี')) return { unit: 'หน่วยที่ 6', room: 'รังสีรักษา' };
+    if (lower.includes('เคมีบำบัด') || compact.includes('chemo')) return { unit: 'เคมีบำบัด', room: 'ห้องให้ยาเคมีบำบัด' };
+    if (lower.includes('สังเกตอาการ') || compact.includes('obs')) return { unit: 'สังเกตอาการ', room: 'หอผู้ป่วยสังเกตอาการ' };
+    if (lower.includes('injection')) return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Injection Room' };
+    if (lower.includes('dressing')) return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Dressing Room' };
+    if (lower.includes('refer')) return { unit: 'บริการแพทย์ฉุกเฉิน', room: 'Refer' };
 
     return { unit: 'อื่นๆ', room: 'อื่นๆ' };
 }
-// ============= GOOGLE SHEET DATA FETCHING =============
+
+// ============= GOOGLE SHEET QUERY HELPER =============
 function parseGvizDate(cell) {
     if (!cell) return null;
     if (typeof cell.v === 'string' && cell.v.startsWith('Date(')) {
@@ -177,9 +151,16 @@ function parseGvizDate(cell) {
     return isNaN(d.getTime()) ? null : d;
 }
 
-function fetchViaJsonp() {
+function getCellText(cell) {
+    if (!cell) return '';
+    if (cell.f !== undefined && cell.f !== null && String(cell.f).trim() !== '') return String(cell.f).trim();
+    if (cell.v !== undefined && cell.v !== null) return String(cell.v).trim();
+    return '';
+}
+
+function fetchGvizJsonp(tqQuery) {
     return new Promise((resolve, reject) => {
-        const cbName = '__pewsGvizCb_' + Date.now();
+        const cbName = '__pewsGvizCb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
         const script = document.createElement('script');
         const timeout = setTimeout(() => {
             cleanup();
@@ -206,33 +187,36 @@ function fetchViaJsonp() {
             reject(new Error('ไม่สามารถโหลดข้อมูลจาก Google Sheet ได้'));
         };
 
-        // Select ONLY Timestamp (A) and Location (C) — never fetch HN (B)
-        const tq = encodeURIComponent('SELECT A, C');
+        const tq = encodeURIComponent(tqQuery);
         script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json;responseHandler:${cbName}&tq=${tq}&gid=${SHEET_GID}`;
         document.body.appendChild(script);
     });
 }
 
-async function fetchSheetData() {
-    showStatus('กำลังดึงข้อมูลจาก Google Sheet...', false);
+async function queryGoogleSheet(tqQuery) {
+    try {
+        const tq = encodeURIComponent(tqQuery);
+        const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&tq=${tq}&gid=${SHEET_GID}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        const jsonMatch = text.match(/google\.visualization\.Query\.setResponse\(([\s\S]+)\);?\s*$/);
+        if (!jsonMatch) throw new Error('Invalid gviz response');
+        return JSON.parse(jsonMatch[1]);
+    } catch (fetchErr) {
+        return await fetchGvizJsonp(tqQuery);
+    }
+}
+
+// ============= LAYER 1: FETCH USAGE N ONLY (NO HN) =============
+async function fetchSheetData(silent = false) {
+    if (!silent) showStatus('กำลังดึงข้อมูลจาก Google Sheet...', false);
     const refreshBtn = document.getElementById('btn-refresh');
     if (refreshBtn) refreshBtn.disabled = true;
 
     try {
-        let gviz;
-        try {
-            const tq = encodeURIComponent('SELECT A, C');
-            const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&tq=${tq}&gid=${SHEET_GID}`;
-            const res = await fetch(url);
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const text = await res.text();
-            const jsonMatch = text.match(/google\.visualization\.Query\.setResponse\(([\s\S]+)\);?\s*$/);
-            if (!jsonMatch) throw new Error('Invalid gviz response');
-            gviz = JSON.parse(jsonMatch[1]);
-        } catch (fetchErr) {
-            gviz = await fetchViaJsonp();
-        }
-
+        // Select ONLY Timestamp (A) and Location (C) — never fetch HN (B)
+        const gviz = await queryGoogleSheet('SELECT A, C');
         const rows = (gviz && gviz.table && gviz.table.rows) ? gviz.table.rows : [];
         rawRecords = [];
 
@@ -251,6 +235,7 @@ async function fetchSheetData() {
             });
         });
 
+        lastFetchedAt = Date.now();
         hideStatus();
         const nowStr = new Date().toLocaleString('th-TH', {
             year: 'numeric', month: 'short', day: 'numeric',
@@ -260,6 +245,11 @@ async function fetchSheetData() {
         document.getElementById('report-generated-at').textContent = nowStr;
 
         renderDashboard();
+
+        // If Layer 2 is unlocked, refresh it silently too
+        if (sessionStorage.getItem(SEPSIS_SESSION_KEY) === '1') {
+            fetchSepsisData(true);
+        }
     } catch (err) {
         console.error(err);
         showStatus(`เกิดข้อผิดพลาดในการดึงข้อมูลจาก Google Sheet: ${err.message}`, true);
@@ -281,29 +271,46 @@ function hideStatus() {
     if (el) el.hidden = true;
 }
 
-// ============= FILTERING & AGGREGATION =============
-function getFilteredRecords() {
+// ============= DATE FILTERING & AGGREGATION =============
+function getDateBounds() {
     const now = new Date();
-    let start = null;
-    let end = null;
-
-    if (currentRange === 'this_month') {
-        start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-        end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-    } else if (currentRange === 'last_30') {
-        start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29, 0, 0, 0, 0);
-        end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    } else if (currentRange === 'last_7') {
-        start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
-        end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    } else if (currentRange === 'custom') {
-        start = customStartDate ? new Date(customStartDate + 'T00:00:00') : null;
-        end = customEndDate ? new Date(customEndDate + 'T23:59:59.999') : null;
+    if (currentRange === 'today') {
+        return {
+            start: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0),
+            end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+        };
     }
+    if (currentRange === 'this_month') {
+        return {
+            start: new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0),
+            end: new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999)
+        };
+    }
+    if (currentRange === 'last_30') {
+        return {
+            start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29, 0, 0, 0, 0),
+            end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+        };
+    }
+    if (currentRange === 'last_7') {
+        return {
+            start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0),
+            end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+        };
+    }
+    if (currentRange === 'custom') {
+        return {
+            start: customStartDate ? new Date(customStartDate + 'T00:00:00') : null,
+            end: customEndDate ? new Date(customEndDate + 'T23:59:59.999') : null
+        };
+    }
+    return { start: null, end: null };
+}
 
-    if (!start && !end) return rawRecords;
-
-    return rawRecords.filter(rec => {
+function filterByDateRange(records) {
+    const { start, end } = getDateBounds();
+    if (!start && !end) return records;
+    return records.filter(rec => {
         if (!rec.date) return false;
         if (start && rec.date < start) return false;
         if (end && rec.date > end) return false;
@@ -312,6 +319,7 @@ function getFilteredRecords() {
 }
 
 function getPeriodLabelText(records) {
+    if (currentRange === 'today') return 'ช่วงข้อมูล: วันนี้';
     if (currentRange === 'this_month') return 'ช่วงข้อมูล: เดือนนี้';
     if (currentRange === 'last_30') return 'ช่วงข้อมูล: 30 วันล่าสุด';
     if (currentRange === 'last_7') return 'ช่วงข้อมูล: 7 วันล่าสุด';
@@ -347,7 +355,7 @@ function aggregateCounts(records) {
 
 // ============= RENDERING =============
 function renderDashboard() {
-    const records = getFilteredRecords();
+    const records = filterByDateRange(rawRecords);
     const { unitCounts, roomCounts } = aggregateCounts(records);
     const totalN = records.length;
 
@@ -377,7 +385,12 @@ function renderDashboard() {
     renderLegend(unitCounts);
     renderUnitChart(unitCounts);
     renderRoomChart(roomCounts);
-    renderSummaryTable(unitCounts, roomCounts, totalN);
+    renderSummaryTable(roomCounts, totalN);
+
+    if (sessionStorage.getItem(SEPSIS_SESSION_KEY) === '1') {
+        sepsisPage = 1;
+        renderSepsisTable();
+    }
 }
 
 function renderLegend(unitCounts) {
@@ -385,46 +398,48 @@ function renderLegend(unitCounts) {
     container.innerHTML = LOCATION_UNITS.map(group => {
         const n = unitCounts.get(group.unit) || 0;
         return `
-            <span class="legend-item">
-                <span class="legend-dot" style="background:${group.color};"></span>
-                <span>${group.unit}</span>
+            <div class="legend-item">
+                <span class="legend-left">
+                    <span class="legend-dot" style="background:${group.color};"></span>
+                    <span>${group.unit}</span>
+                </span>
                 <span class="legend-n">${n.toLocaleString('th-TH')}</span>
-            </span>
+            </div>
         `;
     }).join('');
 }
 
+// Chart 1: Vertical Bar Chart by Unit (All 14 units in canonical order, distinct unit colors)
 function renderUnitChart(unitCounts) {
-    const sortedUnits = [...LOCATION_UNITS]
-        .map(g => ({ unit: g.unit, color: g.color, n: unitCounts.get(g.unit) || 0 }))
-        .sort((a, b) => b.n - a.n);
-
-    const wrap = document.getElementById('unit-chart-wrap');
-    wrap.style.height = Math.max(380, sortedUnits.length * 34 + 60) + 'px';
+    const items = LOCATION_UNITS.map(g => ({
+        unit: g.unit,
+        color: g.color,
+        n: unitCounts.get(g.unit) || 0
+    }));
 
     const ctx = document.getElementById('unitChart').getContext('2d');
     if (unitChartInstance) unitChartInstance.destroy();
 
-    const maxVal = Math.max(10, ...sortedUnits.map(d => d.n));
+    const maxVal = Math.max(10, ...items.map(d => d.n));
 
     unitChartInstance = new Chart(ctx, {
         type: 'bar',
         data: {
-            labels: sortedUnits.map(d => d.unit),
+            labels: items.map(d => d.unit),
             datasets: [{
                 label: 'จำนวนการประเมิน (N)',
-                data: sortedUnits.map(d => d.n),
-                backgroundColor: sortedUnits.map(d => d.color),
-                borderRadius: 7,
-                barThickness: 22
+                data: items.map(d => d.n),
+                backgroundColor: items.map(d => d.color),
+                borderRadius: { topLeft: 7, topRight: 7 },
+                maxBarThickness: 40
             }]
         },
         options: {
-            indexAxis: 'y',
+            indexAxis: 'x',
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 350 },
-            layout: { padding: { right: 64, left: 6, top: 6, bottom: 6 } },
+            animation: { duration: 320 },
+            layout: { padding: { top: 28, right: 12, left: 6, bottom: 6 } },
             plugins: {
                 legend: { display: false },
                 tooltip: {
@@ -434,28 +449,32 @@ function renderUnitChart(unitCounts) {
                 },
                 datalabels: {
                     anchor: 'end',
-                    align: 'right',
-                    offset: 6,
+                    align: 'top',
+                    offset: 4,
                     color: '#0f172a',
-                    font: { family: 'Sarabun', weight: 'bold', size: 13 },
+                    font: { family: 'Sarabun', weight: 'bold', size: 12 },
                     formatter: (val) => val.toLocaleString('th-TH')
                 }
             },
             scales: {
-                x: {
+                y: {
                     beginAtZero: true,
-                    suggestedMax: Math.ceil(maxVal * 1.14),
+                    suggestedMax: Math.ceil(maxVal * 1.15),
                     grid: { color: '#f1f5f9' },
                     ticks: {
+                        color: '#64748b',
                         font: { family: 'Sarabun', size: 12 },
                         callback: (val) => Number(val).toLocaleString('th-TH')
                     }
                 },
-                y: {
+                x: {
                     grid: { display: false },
                     ticks: {
                         color: '#1e293b',
-                        font: { family: 'Sarabun', size: 13, weight: '700' }
+                        font: { family: 'Sarabun', size: 12, weight: '700' },
+                        maxRotation: 38,
+                        minRotation: 20,
+                        autoSkip: false
                     }
                 }
             }
@@ -463,35 +482,23 @@ function renderUnitChart(unitCounts) {
     });
 }
 
+// Chart 2: Vertical Bar Chart by Individual Room (All rooms shown individually, colored by unit)
 function renderRoomChart(roomCounts) {
-    let roomItems = [];
+    const roomItems = [];
     LOCATION_UNITS.forEach(group => {
         if (selectedUnitFilter !== 'ALL' && group.unit !== selectedUnitFilter) return;
         group.rooms.forEach(room => {
-            const n = roomCounts.get(room) || 0;
-            if (hideZeroRooms && n === 0) return;
             roomItems.push({
                 room,
                 unit: group.unit,
                 color: group.color,
-                n
+                n: roomCounts.get(room) || 0
             });
         });
     });
 
-    roomItems.sort((a, b) => b.n - a.n);
-
-    if (roomItems.length === 0) {
-        LOCATION_UNITS.forEach(group => {
-            if (selectedUnitFilter !== 'ALL' && group.unit !== selectedUnitFilter) return;
-            group.rooms.forEach(room => {
-                roomItems.push({ room, unit: group.unit, color: group.color, n: 0 });
-            });
-        });
-    }
-
     const wrap = document.getElementById('room-chart-wrap');
-    wrap.style.height = Math.max(300, roomItems.length * 32 + 64) + 'px';
+    wrap.style.minWidth = Math.max(680, roomItems.length * 36) + 'px';
 
     const ctx = document.getElementById('roomChart').getContext('2d');
     if (roomChartInstance) roomChartInstance.destroy();
@@ -501,52 +508,61 @@ function renderRoomChart(roomCounts) {
     roomChartInstance = new Chart(ctx, {
         type: 'bar',
         data: {
-            labels: roomItems.map(d => `${d.room} (${d.unit})`),
+            labels: roomItems.map(d => d.room),
             datasets: [{
                 label: 'จำนวนการประเมิน (N)',
                 data: roomItems.map(d => d.n),
                 backgroundColor: roomItems.map(d => d.color),
-                borderRadius: 6,
-                barThickness: 20
+                borderRadius: { topLeft: 6, topRight: 6 },
+                maxBarThickness: 28
             }]
         },
         options: {
-            indexAxis: 'y',
+            indexAxis: 'x',
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 350 },
-            layout: { padding: { right: 64, left: 6, top: 6, bottom: 6 } },
+            animation: { duration: 320 },
+            layout: { padding: { top: 28, right: 12, left: 6, bottom: 8 } },
             plugins: {
                 legend: { display: false },
                 tooltip: {
                     callbacks: {
+                        title: (items) => {
+                            const idx = items[0].dataIndex;
+                            const item = roomItems[idx];
+                            return `${item.room} (${item.unit})`;
+                        },
                         label: (ctx) => ` N = ${ctx.raw.toLocaleString('th-TH')} ครั้ง`
                     }
                 },
                 datalabels: {
                     anchor: 'end',
-                    align: 'right',
-                    offset: 6,
+                    align: 'top',
+                    offset: 3,
                     color: '#0f172a',
-                    font: { family: 'Sarabun', weight: 'bold', size: 13 },
+                    font: { family: 'Sarabun', weight: 'bold', size: 11 },
                     formatter: (val) => val.toLocaleString('th-TH')
                 }
             },
             scales: {
-                x: {
+                y: {
                     beginAtZero: true,
-                    suggestedMax: Math.ceil(maxVal * 1.14),
+                    suggestedMax: Math.ceil(maxVal * 1.15),
                     grid: { color: '#f1f5f9' },
                     ticks: {
+                        color: '#64748b',
                         font: { family: 'Sarabun', size: 12 },
                         callback: (val) => Number(val).toLocaleString('th-TH')
                     }
                 },
-                y: {
+                x: {
                     grid: { display: false },
                     ticks: {
                         color: '#1e293b',
-                        font: { family: 'Sarabun', size: 12, weight: '600' }
+                        font: { family: 'Sarabun', size: 11, weight: '700' },
+                        maxRotation: 55,
+                        minRotation: 40,
+                        autoSkip: false
                     }
                 }
             }
@@ -554,55 +570,47 @@ function renderRoomChart(roomCounts) {
     });
 }
 
-function renderSummaryTable(unitCounts, roomCounts, totalN) {
+// Summary Table: Individual rooms directly (no merged subtotal rows)
+function renderSummaryTable(roomCounts, totalN) {
     const tbody = document.getElementById('summary-table-body');
     const rowsHtml = [];
 
     LOCATION_UNITS.forEach(group => {
-        const unitN = unitCounts.get(group.unit) || 0;
-        const roomsToShow = group.rooms.filter(r => !hideZeroRooms || (roomCounts.get(r) || 0) > 0);
-        if (hideZeroRooms && unitN === 0) return;
-
-        const pctUnit = totalN > 0 ? ((unitN / totalN) * 100).toFixed(1) : '0.0';
-        rowsHtml.push(`
-            <tr class="unit-subtotal-row">
-                <td>
-                    <span class="unit-tag-cell">
-                        <span class="legend-dot" style="background:${group.color};"></span>
-                        <span>${group.unit}</span>
-                    </span>
-                </td>
-                <td>รวมทุกห้องใน${group.unit}</td>
-                <td style="text-align:right;">
-                    <span class="n-pill" style="background:${group.color};">${unitN.toLocaleString('th-TH')}</span>
-                </td>
-                <td style="text-align:right;"><strong>${pctUnit}%</strong></td>
-            </tr>
-        `);
-
-        const sortedRooms = [...roomsToShow].sort((a, b) => (roomCounts.get(b) || 0) - (roomCounts.get(a) || 0));
-        sortedRooms.forEach(room => {
+        if (selectedUnitFilter !== 'ALL' && group.unit !== selectedUnitFilter) return;
+        group.rooms.forEach(room => {
             const rN = roomCounts.get(room) || 0;
-            const pctRoom = totalN > 0 ? ((rN / totalN) * 100).toFixed(1) : '0.0';
+            const pct = totalN > 0 ? ((rN / totalN) * 100).toFixed(1) : '0.0';
             rowsHtml.push(`
-                <tr>
-                    <td style="padding-left:32px; color:#64748b;">↳ ${group.unit}</td>
-                    <td>${room}</td>
-                    <td style="text-align:right; font-weight:700;">${rN.toLocaleString('th-TH')}</td>
-                    <td style="text-align:right; color:#64748b;">${pctRoom}%</td>
+                <tr class="${rN === 0 ? 'row-zero' : ''}">
+                    <td>
+                        <span class="unit-tag-cell">
+                            <span class="legend-dot" style="background:${group.color};"></span>
+                            <span>${group.unit}</span>
+                        </span>
+                    </td>
+                    <td><strong>${room}</strong></td>
+                    <td style="text-align:right;">
+                        <span class="n-pill${rN === 0 ? ' is-zero' : ''}" style="background:${group.color};">${rN.toLocaleString('th-TH')}</span>
+                    </td>
+                    <td style="text-align:right; font-weight:700;">${pct}%</td>
                 </tr>
             `);
         });
     });
 
-    if (rowsHtml.length === 0) {
-        rowsHtml.push('<tr><td colspan="4" style="text-align:center; padding:28px; color:#64748b;">ไม่พบข้อมูลในช่วงเวลาที่เลือก</td></tr>');
-    }
-
     tbody.innerHTML = rowsHtml.join('');
     document.getElementById('table-total-n').textContent = totalN.toLocaleString('th-TH');
 }
-// ============= PDF EXPORT =============
+
+// ============= PDF EXPORT (Thai Buddhist Date Filename, Landscape A4) =============
+function buildThaiPdfFilename() {
+    const now = new Date();
+    const day = now.getDate();
+    const monthName = THAI_MONTHS[now.getMonth()];
+    const buddhistYear = now.getFullYear() + 543;
+    return `สถิติการใช้งาน Modified SUANDOK PEWS ประจำวันที่ ${day} เดือน${monthName} ปี พ.ศ.${buddhistYear}.pdf`;
+}
+
 async function exportDashboardPDF() {
     const btn = document.getElementById('btn-export-pdf');
     const originalHtml = btn.innerHTML;
@@ -616,7 +624,8 @@ async function exportDashboardPDF() {
         }
 
         const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+        // Landscape A4 makes vertical bar charts spacious, sharp, and symmetrical
+        const pdf = new jsPDF({ orientation: 'l', unit: 'mm', format: 'a4' });
         const pageWidth = pdf.internal.pageSize.getWidth();
         const pageHeight = pdf.internal.pageSize.getHeight();
         const margin = 10;
@@ -627,18 +636,21 @@ async function exportDashboardPDF() {
         const sections = Array.from(reportRoot.children);
 
         const noPrintEls = reportRoot.querySelectorAll('.no-print');
-        noPrintEls.forEach(el => el.dataset.prevDisplay = el.style.display);
-        noPrintEls.forEach(el => el.style.display = 'none');
+        noPrintEls.forEach(el => { el.dataset.prevDisplay = el.style.display; el.style.display = 'none'; });
 
         let cursorY = margin;
 
         for (let i = 0; i < sections.length; i++) {
             const sec = sections[i];
+            const scrollBox = sec.querySelector('.chart-scroll-x');
+            const captureWidth = scrollBox ? Math.max(sec.scrollWidth, scrollBox.scrollWidth + 48) : sec.scrollWidth;
+
             const canvas = await html2canvas(sec, {
                 scale: 2,
                 useCORS: true,
                 backgroundColor: '#ffffff',
-                logging: false
+                logging: false,
+                windowWidth: Math.max(document.documentElement.clientWidth, captureWidth)
             });
 
             const imgWidth = usableWidth;
@@ -650,8 +662,7 @@ async function exportDashboardPDF() {
             }
 
             if (imgHeight <= usableHeight) {
-                const imgData = canvas.toDataURL('image/jpeg', 0.92);
-                pdf.addImage(imgData, 'JPEG', margin, cursorY, imgWidth, imgHeight, undefined, 'FAST');
+                pdf.addImage(canvas.toDataURL('image/jpeg', 0.93), 'JPEG', margin, cursorY, imgWidth, imgHeight, undefined, 'FAST');
                 cursorY += imgHeight + 4;
             } else {
                 if (cursorY > margin) {
@@ -673,7 +684,7 @@ async function exportDashboardPDF() {
                     sCtx.drawImage(canvas, 0, offsetY, canvas.width, currentSlicePx, 0, 0, canvas.width, currentSlicePx);
 
                     const sliceMm = currentSlicePx / pxPerMm;
-                    pdf.addImage(sliceCanvas.toDataURL('image/jpeg', 0.92), 'JPEG', margin, cursorY, imgWidth, sliceMm, undefined, 'FAST');
+                    pdf.addImage(sliceCanvas.toDataURL('image/jpeg', 0.93), 'JPEG', margin, cursorY, imgWidth, sliceMm, undefined, 'FAST');
 
                     offsetY += currentSlicePx;
                     if (offsetY < canvas.height) {
@@ -691,8 +702,7 @@ async function exportDashboardPDF() {
             delete el.dataset.prevDisplay;
         });
 
-        const stamp = new Date().toISOString().slice(0, 10);
-        pdf.save(`Modified_SUANDOK_PEWS_Usage_Dashboard_${stamp}.pdf`);
+        pdf.save(buildThaiPdfFilename());
     } catch (err) {
         console.error('PDF export error:', err);
         alert('ไม่สามารถสร้างไฟล์ PDF อัตโนมัติได้ ระบบจะเปิดหน้าต่างพิมพ์เป็น PDF แทน');
@@ -703,24 +713,275 @@ async function exportDashboardPDF() {
     }
 }
 
-// ============= AUTH & INIT =============
-function populateUnitFilterDropdown() {
-    const sel = document.getElementById('unit-filter-select');
-    LOCATION_UNITS.forEach(group => {
-        const opt = document.createElement('option');
-        opt.value = group.unit;
-        opt.textContent = group.unit;
-        sel.appendChild(opt);
+// ============= LAYER 2: SEPSIS ADMIN (HN & SCORES, LOCKOUT PROTECTION) =============
+function getSepsisLockState() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(SEPSIS_LOCK_KEY) || '{}');
+        return {
+            fails: Number(parsed.fails) || 0,
+            lockedUntil: Number(parsed.lockedUntil) || 0
+        };
+    } catch {
+        return { fails: 0, lockedUntil: 0 };
+    }
+}
+
+function saveSepsisLockState(stateObj) {
+    try {
+        localStorage.setItem(SEPSIS_LOCK_KEY, JSON.stringify(stateObj));
+    } catch (err) {
+        console.warn('Unable to persist lockout state:', err);
+    }
+}
+
+function updateSepsisLockoutUI() {
+    const lockState = getSepsisLockState();
+    const now = Date.now();
+    const pwInput = document.getElementById('sepsis-password');
+    const submitBtn = document.getElementById('btn-sepsis-unlock');
+    const lockBanner = document.getElementById('sepsis-lockout-banner');
+    const errEl = document.getElementById('sepsis-error');
+
+    if (lockState.lockedUntil > now) {
+        const remainingSec = Math.ceil((lockState.lockedUntil - now) / 1000);
+        const mins = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+        const secs = String(remainingSec % 60).padStart(2, '0');
+        if (pwInput) pwInput.disabled = true;
+        if (submitBtn) submitBtn.disabled = true;
+        if (errEl) errEl.hidden = true;
+        if (lockBanner) {
+            lockBanner.textContent = `🔒 กรอกรหัสผ่านผิดเกิน 2 ครั้ง ระบบล็อคการเข้าถึงชั่วคราว เหลือเวลา ${mins}:${secs} นาที`;
+            lockBanner.hidden = false;
+        }
+        if (!lockoutTimerInterval) {
+            lockoutTimerInterval = setInterval(updateSepsisLockoutUI, 1000);
+        }
+        return true;
+    }
+
+    // Lock expired or not locked
+    if (lockoutTimerInterval) {
+        clearInterval(lockoutTimerInterval);
+        lockoutTimerInterval = null;
+    }
+    if (lockState.lockedUntil > 0 && lockState.lockedUntil <= now) {
+        saveSepsisLockState({ fails: 0, lockedUntil: 0 });
+    }
+    if (pwInput) pwInput.disabled = false;
+    if (submitBtn) submitBtn.disabled = false;
+    if (lockBanner) lockBanner.hidden = true;
+    return false;
+}
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+async function fetchSepsisData(silent = false) {
+    const metaEl = document.getElementById('sepsis-meta-text');
+    if (!silent && metaEl) metaEl.textContent = 'กำลังดึงข้อมูล HN และรายละเอียดคะแนนจาก Google Sheet...';
+
+    try {
+        // Fetch full columns ONLY after sepsisadmin authentication
+        const gviz = await queryGoogleSheet('SELECT A, B, C, D, E, F, G, H, I, J, K, L, M, N');
+        const rows = (gviz && gviz.table && gviz.table.rows) ? gviz.table.rows : [];
+        sepsisRecords = [];
+
+        rows.forEach(r => {
+            const cells = r.c || [];
+            const date = parseGvizDate(cells[0]);
+            const hn = getCellText(cells[1]);
+            const rawLoc = getCellText(cells[2]);
+            if (!date && !hn && !rawLoc) return;
+
+            const norm = normalizeLocation(rawLoc);
+            const scoreRaw = getCellText(cells[5]);
+            const scoreNum = parseInt(scoreRaw, 10);
+
+            sepsisRecords.push({
+                date,
+                dateText: date ? date.toLocaleString('th-TH', { year: '2-digit', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : getCellText(cells[12]) || '-',
+                hn: hn || '-',
+                rawLocation: rawLoc || '-',
+                unit: norm.unit,
+                room: norm.room,
+                unitColor: (ROOM_TO_UNIT.get(norm.room) || { color: '#64748b' }).color,
+                ageGroup: getCellText(cells[3]) || '-',
+                temp: getCellText(cells[4]) || '-',
+                totalScore: isNaN(scoreNum) ? null : scoreNum,
+                totalScoreText: scoreRaw || '-',
+                vitalSigns: getCellText(cells[6]) || '-',
+                scoreDetails: getCellText(cells[7]) || '-',
+                chd: getCellText(cells[8]) || '-',
+                pals: getCellText(cells[9]) || '-',
+                notes: getCellText(cells[10]) || '-',
+                transfer: getCellText(cells[11]) || '-',
+                reassessment: getCellText(cells[13]) || '-'
+            });
+        });
+
+        // Newest first
+        sepsisRecords.sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
+
+        if (metaEl) {
+            metaEl.textContent = `โหลดข้อมูลสำเร็จ ${sepsisRecords.length.toLocaleString('th-TH')} รายการ (แสดงตามช่วงวันที่ที่เลือกด้านบน)`;
+        }
+        sepsisPage = 1;
+        renderSepsisTable();
+    } catch (err) {
+        console.error(err);
+        if (metaEl) metaEl.textContent = `ไม่สามารถดึงข้อมูล HN และคะแนนได้: ${err.message}`;
+    }
+}
+
+function getFilteredSepsisRecords() {
+    let list = filterByDateRange(sepsisRecords);
+    const q = sepsisSearchQuery.trim().toLowerCase();
+
+    if (sepsisUnitFilter !== 'ALL') {
+        list = list.filter(r => r.unit === sepsisUnitFilter);
+    }
+    if (sepsisScoreFilter === 'high') {
+        list = list.filter(r => r.totalScore !== null && r.totalScore >= 4);
+    } else if (sepsisScoreFilter === 'orange') {
+        list = list.filter(r => r.totalScore === 3);
+    } else if (sepsisScoreFilter === 'medium') {
+        list = list.filter(r => r.totalScore === 2);
+    } else if (sepsisScoreFilter === 'low') {
+        list = list.filter(r => r.totalScore !== null && r.totalScore <= 1);
+    }
+    if (q) {
+        list = list.filter(r =>
+            r.hn.toLowerCase().includes(q) ||
+            r.room.toLowerCase().includes(q) ||
+            r.unit.toLowerCase().includes(q) ||
+            r.notes.toLowerCase().includes(q) ||
+            r.transfer.toLowerCase().includes(q)
+        );
+    }
+    return list;
+}
+
+function renderSepsisTable() {
+    const filtered = getFilteredSepsisRecords();
+    const totalPages = Math.max(1, Math.ceil(filtered.length / SEPSIS_PAGE_SIZE));
+    if (sepsisPage > totalPages) sepsisPage = totalPages;
+
+    const highCount = filtered.filter(r => r.totalScore !== null && r.totalScore >= 4).length;
+    const orangeCount = filtered.filter(r => r.totalScore === 3).length;
+    const reassessCount = filtered.filter(r => r.reassessment === 'ใช่').length;
+
+    document.getElementById('sepsis-count-shown').textContent = filtered.length.toLocaleString('th-TH');
+    document.getElementById('sepsis-count-high').textContent = highCount.toLocaleString('th-TH');
+    document.getElementById('sepsis-count-orange').textContent = orangeCount.toLocaleString('th-TH');
+    document.getElementById('sepsis-count-reassess').textContent = reassessCount.toLocaleString('th-TH');
+
+    const startIdx = (sepsisPage - 1) * SEPSIS_PAGE_SIZE;
+    const pageRows = filtered.slice(startIdx, startIdx + SEPSIS_PAGE_SIZE);
+    const tbody = document.getElementById('sepsis-table-body');
+
+    if (pageRows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="11" style="text-align:center; padding:28px; color:#64748b;">ไม่พบข้อมูลตามเงื่อนไขที่ค้นหา</td></tr>';
+    } else {
+        tbody.innerHTML = pageRows.map(r => {
+            const scoreClass = r.totalScore === null ? 'is-low'
+                : r.totalScore >= 4 ? 'is-high'
+                : r.totalScore === 3 ? 'is-orange'
+                : r.totalScore === 2 ? 'is-medium' : 'is-low';
+            const chdCtas = [r.chd !== '-' ? r.chd : '', r.pals === 'เปิดใช้งาน' ? 'CTAS' : ''].filter(Boolean).join(' · ') || '-';
+            return `
+                <tr>
+                    <td style="white-space:nowrap;">${escapeHtml(r.dateText)}</td>
+                    <td class="hn-code">${escapeHtml(r.hn)}</td>
+                    <td>
+                        <span class="unit-tag-cell">
+                            <span class="legend-dot" style="background:${r.unitColor};"></span>
+                            <span>${escapeHtml(r.room)}</span>
+                        </span>
+                    </td>
+                    <td>${escapeHtml(r.ageGroup)}</td>
+                    <td style="text-align:center;"><span class="pews-score-pill ${scoreClass}">${escapeHtml(r.totalScoreText)}</span></td>
+                    <td>${escapeHtml(r.vitalSigns)}</td>
+                    <td>${escapeHtml(r.scoreDetails)}</td>
+                    <td>${escapeHtml(chdCtas)}</td>
+                    <td>${escapeHtml(r.transfer)}</td>
+                    <td>${escapeHtml(r.reassessment)}</td>
+                    <td>${escapeHtml(r.notes)}</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    document.getElementById('sepsis-page-info').textContent = `หน้า ${sepsisPage} / ${totalPages} (${filtered.length.toLocaleString('th-TH')} รายการ)`;
+    document.getElementById('btn-sepsis-prev').disabled = sepsisPage <= 1;
+    document.getElementById('btn-sepsis-next').disabled = sepsisPage >= totalPages;
+}
+
+function unlockSepsisPanel() {
+    document.getElementById('sepsis-gate-card').hidden = true;
+    document.getElementById('sepsis-panel').hidden = false;
+    fetchSepsisData(false);
+}
+
+function lockSepsisPanel() {
+    sessionStorage.removeItem(SEPSIS_SESSION_KEY);
+    sepsisRecords = [];
+    document.getElementById('sepsis-table-body').innerHTML = '';
+    document.getElementById('sepsis-panel').hidden = true;
+    document.getElementById('sepsis-gate-card').hidden = false;
+    const pw = document.getElementById('sepsis-password');
+    if (pw) pw.value = '';
+    updateSepsisLockoutUI();
+}
+
+// ============= AUTO-REFRESH & AUTH INIT =============
+function startAutoRefresh() {
+    stopAutoRefresh();
+    autoRefreshTimer = setInterval(() => {
+        if (!document.hidden && sessionStorage.getItem(SESSION_AUTH_KEY) === '1') {
+            fetchSheetData(true);
+        }
+    }, AUTO_REFRESH_MS);
+}
+
+function stopAutoRefresh() {
+    if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+    }
+}
+
+function populateUnitDropdowns() {
+    ['unit-filter-select', 'sepsis-filter-unit'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        LOCATION_UNITS.forEach(group => {
+            const opt = document.createElement('option');
+            opt.value = group.unit;
+            opt.textContent = group.unit;
+            sel.appendChild(opt);
+        });
     });
 }
 
 function unlockDashboard() {
     document.getElementById('login-gate').hidden = true;
     document.getElementById('dashboard-app').hidden = false;
-    fetchSheetData();
+    fetchSheetData(false);
+    startAutoRefresh();
+    updateSepsisLockoutUI();
+    if (sessionStorage.getItem(SEPSIS_SESSION_KEY) === '1') {
+        unlockSepsisPanel();
+    }
 }
 
 function lockDashboard() {
+    stopAutoRefresh();
+    lockSepsisPanel();
     sessionStorage.removeItem(SESSION_AUTH_KEY);
     document.getElementById('dashboard-app').hidden = true;
     document.getElementById('login-gate').hidden = false;
@@ -732,8 +993,9 @@ function lockDashboard() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    populateUnitFilterDropdown();
+    populateUnitDropdowns();
 
+    // Layer 1 Login
     const loginForm = document.getElementById('login-form');
     const pwInput = document.getElementById('admin-password');
     const loginError = document.getElementById('login-error');
@@ -756,10 +1018,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // Top Actions
     document.getElementById('btn-logout').addEventListener('click', lockDashboard);
-    document.getElementById('btn-refresh').addEventListener('click', fetchSheetData);
+    document.getElementById('btn-refresh').addEventListener('click', () => fetchSheetData(false));
     document.getElementById('btn-export-pdf').addEventListener('click', exportDashboardPDF);
 
+    // Date Filters
     document.querySelectorAll('#date-presets .pill').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('#date-presets .pill').forEach(b => b.classList.remove('active'));
@@ -780,14 +1044,77 @@ document.addEventListener('DOMContentLoaded', () => {
         renderDashboard();
     });
 
-    document.getElementById('toggle-hide-zero').addEventListener('change', (e) => {
-        hideZeroRooms = e.target.checked;
-        renderDashboard();
-    });
-
     document.getElementById('unit-filter-select').addEventListener('change', (e) => {
         selectedUnitFilter = e.target.value;
         renderDashboard();
+    });
+
+    // Layer 2: Sepsis Admin Login with 2-fail / 15-min lockout
+    const sepsisPwInput = document.getElementById('sepsis-password');
+    const sepsisErr = document.getElementById('sepsis-error');
+
+    document.getElementById('toggle-sepsis-password').addEventListener('click', (e) => {
+        const isPw = sepsisPwInput.type === 'password';
+        sepsisPwInput.type = isPw ? 'text' : 'password';
+        e.target.textContent = isPw ? 'ซ่อน' : 'แสดง';
+    });
+
+    document.getElementById('sepsis-login-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (updateSepsisLockoutUI()) return;
+
+        if (sepsisPwInput.value.trim() === SEPSIS_PASSCODE) {
+            saveSepsisLockState({ fails: 0, lockedUntil: 0 });
+            sepsisErr.hidden = true;
+            sessionStorage.setItem(SEPSIS_SESSION_KEY, '1');
+            unlockSepsisPanel();
+        } else {
+            const lockState = getSepsisLockState();
+            const newFails = lockState.fails + 1;
+            if (newFails > SEPSIS_MAX_ALLOWED_FAILS) {
+                saveSepsisLockState({ fails: newFails, lockedUntil: Date.now() + SEPSIS_LOCKOUT_MS });
+                updateSepsisLockoutUI();
+            } else {
+                saveSepsisLockState({ fails: newFails, lockedUntil: 0 });
+                const remain = SEPSIS_MAX_ALLOWED_FAILS - newFails;
+                sepsisErr.textContent = remain === 0
+                    ? `รหัสผ่านไม่ถูกต้อง (ผิดครั้งที่ ${newFails}/${SEPSIS_MAX_ALLOWED_FAILS} — หากผิดอีกครั้งจะถูกล็อค 15 นาที)`
+                    : `รหัสผ่านไม่ถูกต้อง (ผิดครั้งที่ ${newFails}/${SEPSIS_MAX_ALLOWED_FAILS})`;
+                sepsisErr.hidden = false;
+                sepsisPwInput.select();
+            }
+        }
+    });
+
+    document.getElementById('btn-sepsis-lock').addEventListener('click', lockSepsisPanel);
+    document.getElementById('sepsis-search-hn').addEventListener('input', (e) => {
+        sepsisSearchQuery = e.target.value;
+        sepsisPage = 1;
+        renderSepsisTable();
+    });
+    document.getElementById('sepsis-filter-unit').addEventListener('change', (e) => {
+        sepsisUnitFilter = e.target.value;
+        sepsisPage = 1;
+        renderSepsisTable();
+    });
+    document.getElementById('sepsis-filter-score').addEventListener('change', (e) => {
+        sepsisScoreFilter = e.target.value;
+        sepsisPage = 1;
+        renderSepsisTable();
+    });
+    document.getElementById('btn-sepsis-prev').addEventListener('click', () => {
+        if (sepsisPage > 1) { sepsisPage--; renderSepsisTable(); }
+    });
+    document.getElementById('btn-sepsis-next').addEventListener('click', () => {
+        sepsisPage++;
+        renderSepsisTable();
+    });
+
+    // Refresh if tab returns after >= 5 min
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && sessionStorage.getItem(SESSION_AUTH_KEY) === '1' && Date.now() - lastFetchedAt >= AUTO_REFRESH_MS) {
+            fetchSheetData(true);
+        }
     });
 
     if (sessionStorage.getItem(SESSION_AUTH_KEY) === '1') {
