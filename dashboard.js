@@ -320,14 +320,22 @@ function filterByDateRange(records) {
     });
 }
 
+function formatIsoToThaiBE(isoStr) {
+    if (!isoStr) return '';
+    const parts = isoStr.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return isoStr;
+    const [y, m, d] = parts;
+    return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y + 543}`;
+}
+
 function getPeriodLabelText(records) {
     if (currentRange === 'today') return 'ช่วงข้อมูล: วันนี้';
     if (currentRange === 'this_month') return 'ช่วงข้อมูล: เดือนนี้';
     if (currentRange === 'last_30') return 'ช่วงข้อมูล: 30 วันล่าสุด';
     if (currentRange === 'last_7') return 'ช่วงข้อมูล: 7 วันล่าสุด';
     if (currentRange === 'custom') {
-        const s = customStartDate || 'เริ่มต้น';
-        const e = customEndDate || 'ปัจจุบัน';
+        const s = customStartDate ? formatIsoToThaiBE(customStartDate) : 'เริ่มต้น';
+        const e = customEndDate ? formatIsoToThaiBE(customEndDate) : 'ปัจจุบัน';
         return `ช่วงข้อมูล: ${s} ถึง ${e}`;
     }
     const dated = records.map(r => r.date).filter(Boolean).sort((a, b) => a - b);
@@ -1016,8 +1024,183 @@ function lockDashboard() {
     }
 }
 
+// ============= THAI BUDDHIST CALENDAR PICKER (DD/MM/พ.ศ.) =============
+let thaiCalTarget = null; // 'start' | 'end'
+let thaiCalYear = new Date().getFullYear();
+let thaiCalMonth = new Date().getMonth();
+
+function setThaiDateField(which, isoVal) {
+    const inputEl = document.getElementById(which === 'start' ? 'date-start' : 'date-end');
+    const dispEl = document.getElementById(which === 'start' ? 'date-start-display' : 'date-end-display');
+    if (inputEl) inputEl.value = isoVal || '';
+    if (dispEl) {
+        if (isoVal) {
+            dispEl.textContent = formatIsoToThaiBE(isoVal);
+            dispEl.classList.remove('thai-date-placeholder');
+        } else {
+            dispEl.textContent = 'วว/ดด/พ.ศ.';
+            dispEl.classList.add('thai-date-placeholder');
+        }
+    }
+}
+
+function closeThaiCalendar() {
+    const pop = document.getElementById('thai-cal-popover');
+    if (pop) pop.hidden = true;
+    document.getElementById('date-start-btn')?.classList.remove('is-open');
+    document.getElementById('date-end-btn')?.classList.remove('is-open');
+    thaiCalTarget = null;
+}
+
+function renderThaiCalendar() {
+    const monthSel = document.getElementById('thai-cal-month');
+    const yearSel = document.getElementById('thai-cal-year');
+    const daysEl = document.getElementById('thai-cal-days');
+    if (!monthSel || !yearSel || !daysEl) return;
+
+    monthSel.value = String(thaiCalMonth);
+    yearSel.value = String(thaiCalYear);
+
+    const firstDow = new Date(thaiCalYear, thaiCalMonth, 1).getDay();
+    const daysInMonth = new Date(thaiCalYear, thaiCalMonth + 1, 0).getDate();
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const startIso = document.getElementById('date-start').value || '';
+    const endIso = document.getElementById('date-end').value || '';
+    const activeIso = thaiCalTarget === 'start' ? startIso : endIso;
+
+    const cells = [];
+    for (let i = 0; i < firstDow; i++) {
+        cells.push('<span class="thai-cal-day is-empty"></span>');
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+        const iso = `${thaiCalYear}-${String(thaiCalMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const classes = ['thai-cal-day'];
+        if (iso === todayIso) classes.push('is-today');
+        if (startIso && endIso && iso > startIso && iso < endIso) classes.push('is-in-range');
+        if (iso === activeIso || iso === startIso || iso === endIso) classes.push('is-selected');
+        cells.push(`<button type="button" class="${classes.join(' ')}" data-iso="${iso}">${d}</button>`);
+    }
+    daysEl.innerHTML = cells.join('');
+
+    daysEl.querySelectorAll('button[data-iso]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const picked = btn.dataset.iso;
+            setThaiDateField(thaiCalTarget, picked);
+            // Auto-swap if start > end
+            const s = document.getElementById('date-start').value;
+            const e = document.getElementById('date-end').value;
+            if (s && e && s > e) {
+                setThaiDateField('start', e);
+                setThaiDateField('end', s);
+            }
+            closeThaiCalendar();
+        });
+    });
+}
+
+function openThaiCalendar(which, anchorBtn) {
+    const pop = document.getElementById('thai-cal-popover');
+    if (!pop) return;
+
+    if (thaiCalTarget === which && !pop.hidden) {
+        closeThaiCalendar();
+        return;
+    }
+
+    thaiCalTarget = which;
+    document.getElementById('date-start-btn')?.classList.toggle('is-open', which === 'start');
+    document.getElementById('date-end-btn')?.classList.toggle('is-open', which === 'end');
+
+    const currentIso = document.getElementById(which === 'start' ? 'date-start' : 'date-end').value;
+    if (currentIso) {
+        const [y, m] = currentIso.split('-').map(Number);
+        thaiCalYear = y;
+        thaiCalMonth = m - 1;
+    } else {
+        const now = new Date();
+        thaiCalYear = now.getFullYear();
+        thaiCalMonth = now.getMonth();
+    }
+
+    renderThaiCalendar();
+    pop.hidden = false;
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const popWidth = 296;
+    const left = Math.min(Math.max(10, rect.left), window.innerWidth - popWidth - 10);
+    const top = Math.min(rect.bottom + 8, window.innerHeight - 340);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${Math.max(10, top)}px`;
+}
+
+function initThaiDatePicker() {
+    const monthSel = document.getElementById('thai-cal-month');
+    const yearSel = document.getElementById('thai-cal-year');
+    if (!monthSel || !yearSel) return;
+
+    monthSel.innerHTML = THAI_MONTHS.map((m, idx) => `<option value="${idx}">${m}</option>`).join('');
+    const curYear = new Date().getFullYear();
+    const years = [];
+    for (let y = curYear - 5; y <= curYear + 2; y++) {
+        years.push(`<option value="${y}">พ.ศ. ${y + 543}</option>`);
+    }
+    yearSel.innerHTML = years.join('');
+
+    document.getElementById('date-start-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openThaiCalendar('start', e.currentTarget);
+    });
+    document.getElementById('date-end-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openThaiCalendar('end', e.currentTarget);
+    });
+
+    document.getElementById('thai-cal-prev').addEventListener('click', () => {
+        thaiCalMonth--;
+        if (thaiCalMonth < 0) { thaiCalMonth = 11; thaiCalYear--; }
+        renderThaiCalendar();
+    });
+    document.getElementById('thai-cal-next').addEventListener('click', () => {
+        thaiCalMonth++;
+        if (thaiCalMonth > 11) { thaiCalMonth = 0; thaiCalYear++; }
+        renderThaiCalendar();
+    });
+    monthSel.addEventListener('change', (e) => {
+        thaiCalMonth = Number(e.target.value);
+        renderThaiCalendar();
+    });
+    yearSel.addEventListener('change', (e) => {
+        thaiCalYear = Number(e.target.value);
+        renderThaiCalendar();
+    });
+
+    document.getElementById('thai-cal-today').addEventListener('click', () => {
+        const now = new Date();
+        const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        setThaiDateField(thaiCalTarget, iso);
+        closeThaiCalendar();
+    });
+    document.getElementById('thai-cal-clear').addEventListener('click', () => {
+        setThaiDateField(thaiCalTarget, '');
+        closeThaiCalendar();
+    });
+
+    document.addEventListener('click', (e) => {
+        const pop = document.getElementById('thai-cal-popover');
+        if (!pop || pop.hidden) return;
+        if (!pop.contains(e.target) && !e.target.closest('.thai-date-btn')) {
+            closeThaiCalendar();
+        }
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeThaiCalendar();
+    });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     populateUnitDropdowns();
+    initThaiDatePicker();
 
     // Layer 1 Login
     const loginForm = document.getElementById('login-form');
@@ -1053,8 +1236,9 @@ document.addEventListener('DOMContentLoaded', () => {
             document.querySelectorAll('#date-presets .pill').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             currentRange = btn.dataset.range;
-            document.getElementById('date-start').value = '';
-            document.getElementById('date-end').value = '';
+            setThaiDateField('start', '');
+            setThaiDateField('end', '');
+            closeThaiCalendar();
             renderDashboard();
         });
     });
