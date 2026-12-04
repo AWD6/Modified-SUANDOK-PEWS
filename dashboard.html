@@ -133,58 +133,27 @@
                 </div>
             </section>
 
-            <!-- Unit Color Legend -->
-            <section class="card legend-card">
-                <div class="card-header">
+            <!-- 14 Unit Cards Grid (Each unit with its own vertical bar chart per room) -->
+            <section class="unit-charts-section">
+                <div class="section-bar">
                     <div>
-                        <h3>สีประจำแต่ละหน่วยตรวจ (14 หน่วยตรวจ)</h3>
-                        <p class="card-subtitle">แสดงยอด N รวมของแต่ละหน่วย พร้อมสีประจำหน่วยที่ใช้ในกราฟ</p>
-                    </div>
-                </div>
-                <div id="unit-legend" class="unit-legend"></div>
-            </section>
-
-            <!-- Chart 1: Vertical Bar Chart by Unit -->
-            <section class="card chart-card">
-                <div class="card-header">
-                    <div>
-                        <h3>1. จำนวนครั้งการประเมิน (N) แยกตามแต่ละหน่วยตรวจ</h3>
-                        <p class="card-subtitle">กราฟแท่งแนวตั้ง แสดงยอด N ชัดเจน แบ่งสีเฉพาะแต่ละหน่วย (ครบทั้ง 14 หน่วยตรวจ)</p>
-                    </div>
-                    <span class="chart-total-pill" id="unit-chart-pill">รวม N = 0</span>
-                </div>
-                <div class="chart-scroll-x">
-                    <div class="chart-wrap chart-wrap-unit" id="unit-chart-wrap">
-                        <canvas id="unitChart"></canvas>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Chart 2: Vertical Bar Chart by Room (Individual rooms, not merged) -->
-            <section class="card chart-card">
-                <div class="card-header">
-                    <div>
-                        <h3>2. จำนวนครั้งการประเมิน (N) แยกตามแต่ละห้องตรวจ</h3>
-                        <p class="card-subtitle">กราฟแท่งแนวตั้ง แสดงแยกแต่ละห้องตรวจครบทุกห้อง ใช้สีตามหน่วยตรวจต้นสังกัด</p>
+                        <h3>สถิติจำนวนครั้งการประเมิน (N) แยกตามแต่ละหน่วยตรวจและห้องตรวจ</h3>
+                        <p class="card-subtitle">แสดงกราฟแท่งแนวตั้งแยกทีละหน่วย ครบทุกห้องตรวจ อัปเดตอัตโนมัติตามช่วงวันที่เลือก</p>
                     </div>
                     <div class="room-filter-wrap no-print">
                         <select id="unit-filter-select" aria-label="กรองตามหน่วยตรวจ">
-                            <option value="ALL">ทุกหน่วยตรวจ (ทุกห้อง)</option>
+                            <option value="ALL">แสดงครบทุกหน่วย (14 หน่วย)</option>
                         </select>
                     </div>
                 </div>
-                <div class="chart-scroll-x">
-                    <div class="chart-wrap chart-wrap-room" id="room-chart-wrap">
-                        <canvas id="roomChart"></canvas>
-                    </div>
-                </div>
+                <div id="unit-cards-grid" class="unit-cards-grid"></div>
             </section>
 
             <!-- Summary Table by Individual Room -->
             <section class="card table-card">
                 <div class="card-header">
                     <div>
-                        <h3>3. ตารางสรุปยอดจำนวนครั้งการประเมิน (N) แยกแต่ละห้องตรวจ</h3>
+                        <h3>ตารางสรุปยอดจำนวนครั้งการประเมิน (N) แยกแต่ละห้องตรวจ</h3>
                         <p class="card-subtitle">แสดงยอด N และสัดส่วน (%) แยกทีละห้องตรวจครบทุกห้อง เรียงตามโครงสร้าง 14 หน่วยตรวจ</p>
                     </div>
                 </div>
