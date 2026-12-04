@@ -912,8 +912,10 @@ async function saveRecord(action) {
         createdAt: new Date().toISOString()
     };
 
+    ensureDailyRecordsFresh(false);
     state.records.unshift(record);
     localStorage.setItem('pewsRecords', JSON.stringify(state.records));
+    localStorage.setItem(RECORDS_DATE_KEY, getLocalDateKey());
     await submitToGoogleForm(record);
     renderRecords();
 
@@ -974,10 +976,75 @@ function resetForm() {
     updateTotalScore();
 }
 
-function loadRecords() {
-    const saved = localStorage.getItem('pewsRecords');
-    if (saved) state.records = JSON.parse(saved);
+const RECORDS_DATE_KEY = 'pewsRecordsDate';
+
+function getLocalDateKey(dateInput = new Date()) {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
 }
+
+function ensureDailyRecordsFresh(shouldRender = false) {
+    const todayKey = getLocalDateKey();
+    const storedDate = localStorage.getItem(RECORDS_DATE_KEY);
+    let changed = false;
+
+    if (storedDate && storedDate !== todayKey) {
+        state.records = [];
+        localStorage.removeItem('pewsRecords');
+        localStorage.setItem(RECORDS_DATE_KEY, todayKey);
+        changed = true;
+    } else if (!storedDate) {
+        localStorage.setItem(RECORDS_DATE_KEY, todayKey);
+    }
+
+    if (state.records.length > 0) {
+        const todaysRecords = state.records.filter(r => r && r.createdAt && getLocalDateKey(r.createdAt) === todayKey);
+        if (todaysRecords.length !== state.records.length) {
+            state.records = todaysRecords;
+            localStorage.setItem('pewsRecords', JSON.stringify(state.records));
+            changed = true;
+        }
+    }
+
+    if (shouldRender && changed) {
+        renderRecords();
+    }
+}
+
+function loadRecords() {
+    const todayKey = getLocalDateKey();
+    const storedDate = localStorage.getItem(RECORDS_DATE_KEY);
+    if (storedDate && storedDate !== todayKey) {
+        localStorage.removeItem('pewsRecords');
+        localStorage.setItem(RECORDS_DATE_KEY, todayKey);
+        state.records = [];
+        return;
+    }
+
+    const saved = localStorage.getItem('pewsRecords');
+    if (saved) {
+        try {
+            const parsed = JSON.parse(saved);
+            state.records = Array.isArray(parsed)
+                ? parsed.filter(r => r && r.createdAt && getLocalDateKey(r.createdAt) === todayKey)
+                : [];
+            localStorage.setItem('pewsRecords', JSON.stringify(state.records));
+        } catch (err) {
+            state.records = [];
+        }
+    }
+    localStorage.setItem(RECORDS_DATE_KEY, todayKey);
+}
+
+// Auto-reset history if tab stays open across midnight
+setInterval(() => ensureDailyRecordsFresh(true), 60000);
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) ensureDailyRecordsFresh(true);
+});
 
 function renderRecords() {
     const container = document.getElementById('records-list');
