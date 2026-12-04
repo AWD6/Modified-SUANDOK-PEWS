@@ -224,14 +224,14 @@
                     <div>
                         <span class="sepsis-badge">การยืนยันตัวตนชั้นที่ 2 · ข้อมูลส่วนบุคคล</span>
                         <h3>เข้าถึงเลข HN และรายละเอียดคะแนน PEWS</h3>
-                        <p>เพื่อความปลอดภัยของข้อมูลผู้ป่วย ต้องกรอกรหัสผ่านเฉพาะ Sepsis Admin (ผิดได้ไม่เกิน 2 ครั้ง หากผิดเกินจะถูกล็อค 15 นาที)</p>
+                        <p>เพื่อความปลอดภัยของข้อมูลผู้ป่วย ต้องกรอกรหัสผ่านชั้นที่ 2 (ผิดได้ไม่เกิน 2 ครั้ง หากผิดเกินจะถูกล็อค 15 นาที)</p>
                     </div>
                 </div>
 
                 <form id="sepsis-login-form" class="sepsis-login-form" autocomplete="off">
                     <div class="sepsis-input-row">
                         <div class="password-wrap sepsis-pw-wrap">
-                            <input type="password" id="sepsis-password" placeholder="กรอกรหัสผ่านชั้นที่ 2 (Sepsis Admin)" required />
+                            <input type="password" id="sepsis-password" placeholder="กรอกรหัสผ่านชั้นที่ 2" required />
                             <button type="button" id="toggle-sepsis-password" class="toggle-pw-btn">แสดง</button>
                         </div>
                         <button type="submit" id="btn-sepsis-unlock" class="btn-sepsis-unlock">ปลดล็อคข้อมูล HN และคะแนน</button>
@@ -245,7 +245,7 @@
             <div id="sepsis-panel" class="card sepsis-panel" hidden>
                 <div class="card-header sepsis-panel-header">
                     <div>
-                        <span class="sepsis-badge is-unlocked">🔓 ปลดล็อคแล้ว · Sepsis Admin</span>
+                        <span class="sepsis-badge is-unlocked">🔓 ปลดล็อคแล้ว · การยืนยันชั้นที่ 2</span>
                         <h3>ข้อมูลเลข HN และรายละเอียดคะแนน Modified SUANDOK PEWS</h3>
                         <p class="card-subtitle" id="sepsis-meta-text">กำลังดึงข้อมูลรายละเอียดจาก Google Sheet...</p>
                     </div>
