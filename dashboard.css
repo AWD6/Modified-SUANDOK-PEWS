@@ -421,20 +421,195 @@ body {
     box-shadow: 0 3px 10px rgba(37, 99, 235, 0.22);
 }
 
-.date-inputs input[type="date"] {
-    padding: 7px 11px;
-    border: 1.5px solid var(--border);
-    border-radius: 10px;
-    font-family: inherit;
-    font-size: 0.88rem;
-    color: var(--text);
-    background: #f8fafc;
+.thai-date-wrap {
+    position: relative;
 }
 
-.date-inputs input[type="date"]:focus {
-    outline: none;
+.thai-date-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 142px;
+    padding: 7px 13px;
+    border: 1.5px solid var(--border);
+    border-radius: 999px;
+    background: #f8fafc;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+
+.thai-date-btn svg {
+    color: var(--primary-bright);
+    flex-shrink: 0;
+}
+
+.thai-date-btn:hover,
+.thai-date-btn.is-open {
     border-color: var(--primary-bright);
-    background: #fff;
+    background: #ffffff;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.thai-date-placeholder {
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+/* Thai Buddhist Calendar Popover */
+.thai-cal-popover {
+    position: fixed;
+    z-index: 400;
+    width: 296px;
+    background: #ffffff;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 18px;
+    padding: 14px;
+    box-shadow: 0 20px 44px rgba(15, 23, 42, 0.16);
+}
+
+.thai-cal-popover[hidden] {
+    display: none !important;
+}
+
+.thai-cal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.thai-cal-nav {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: #f8fafc;
+    color: var(--primary);
+    font-size: 1.25rem;
+    line-height: 1;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.thai-cal-nav:hover {
+    background: var(--primary-soft);
+    border-color: var(--primary-border);
+}
+
+.thai-cal-selects {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    justify-content: center;
+}
+
+.thai-cal-selects select {
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #f8fafc;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.thai-cal-weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    text-align: center;
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+}
+
+.thai-cal-days {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 3px;
+}
+
+.thai-cal-day {
+    height: 35px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.88rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.12s, color 0.12s;
+}
+
+.thai-cal-day:hover {
+    background: var(--primary-soft);
+    color: var(--primary);
+}
+
+.thai-cal-day.is-today {
+    border: 1.5px solid var(--primary-bright);
+    color: var(--primary);
+}
+
+.thai-cal-day.is-in-range {
+    background: #eff6ff;
+    color: var(--primary);
+}
+
+.thai-cal-day.is-selected {
+    background: linear-gradient(135deg, var(--primary) 0%, var(--primary-bright) 100%);
+    color: #ffffff !important;
+    box-shadow: 0 3px 10px rgba(30, 64, 175, 0.25);
+}
+
+.thai-cal-day.is-empty {
+    pointer-events: none;
+}
+
+.thai-cal-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #f1f5f9;
+    display: flex;
+    justify-content: space-between;
+}
+
+.thai-cal-foot-btn {
+    padding: 5px 12px;
+    border: none;
+    border-radius: 8px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.thai-cal-foot-btn:hover {
+    background: #dbeafe;
+}
+
+.thai-cal-foot-btn.is-muted {
+    background: #f1f5f9;
+    color: #64748b;
+}
+
+.thai-cal-foot-btn.is-muted:hover {
+    background: #e2e8f0;
+    color: #334155;
 }
 
 .date-sep {
